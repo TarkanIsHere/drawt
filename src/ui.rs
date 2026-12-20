@@ -50,6 +50,20 @@ impl Render for Hint {
 }
 fn icon(name: &str, color: u32, size: f32) -> Svg {
     let path = match name {
+        "lasso" => "M8 19C-1 16 1 4 12 4c12 0 13 14 1 15M8 19c0-3 5-3 5 0s-5 3-5 0m1 2-2 2",
+        "grid" => "M3 3h18v18H3ZM9 3v18m6 0V3M3 9h18M3 15h18",
+        "dots" => "M5 5h.4M12 5h.4M19 5h.4M5 12h.4M12 12h.4M19 12h.4M5 19h.4M12 19h.4M19 19h.4",
+        "ruled" => "M4 5h16M4 10h16M4 15h16M4 20h16",
+        "plain" => "M4 4h16v16H4z",
+        "close" => "M6 6l12 12M6 18L18 6",
+        "prev" => "M15 5l-7 7 7 7",
+        "next" => "M9 5l7 7-7 7",
+        "copy" => "M9 9h12v12H9zM15 5V3H3v12h2",
+        "duplicate" => "M9 9h12v12H9zM15 5V3H3v12h2M12 15h6M15 12v6",
+        "sample" => "M4 17l10-10 3 3L7 20l-4 1zM12 5l7 7M15 7l4-4q3-1 2 2l-4 4",
+        "palette" => {
+            "M21 12c0-5-4-9-9-9s-9 4-9 9 4 9 9 9c3 0 1-3 1-4 0-3 8 1 8-5ZM8 9h.4M12 7h.4M16 9h.4M7 13h.4"
+        }
         "select" => "M4 3L20 11L13 13L10 21Z",
         "hand" => {
             "M7.5 12V6a1.6 1.6 0 0 1 3.2 0v5V4a1.6 1.6 0 0 1 3.2 0v7V5.5a1.6 1.6 0 0 1 3.2 0V12 8a1.6 1.6 0 0 1 3.2 0v6c0 5-3 8-7.5 8-3 0-5-1.5-6.5-4L3 12.5c-1.3-2.3 1-4 2.5-2.5l2 2.5"
@@ -85,7 +99,11 @@ fn icon(name: &str, color: u32, size: f32) -> Svg {
         "logo" => "M18 4L10 17C6 23 1 17 6 12Q10 8 13 12C15 15 11 23 21 14",
         _ => "",
     };
-    let weight = if name == "logo" { 3.2 } else { 1.85 };
+    let weight = match name {
+        "logo" => 3.2,
+        "dots" => 3.,
+        _ => 1.85,
+    };
     svg().size(px(size)).text_color(rgb(color)).data(format!(r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path fill="none" stroke="black" stroke-width="{weight}" stroke-linecap="round" stroke-linejoin="round" d="{path}"/></svg>"#).as_bytes())
 }
 fn row() -> Div {
@@ -107,7 +125,7 @@ fn button(cmd: Cmd, label: &str, cx: &Context<Drawt>) -> Stateful<Div> {
         .rounded(px(8.))
         .on_click(cx.listener(move |s, _, window, cx| {
             s.focus.focus(window, cx);
-            if cmd == Cmd::Clear && !s.doc.items.is_empty() {
+            if cmd == Cmd::Clear && !s.book.doc.items.is_empty() {
                 let response = window.prompt(
                     PromptLevel::Warning,
                     "Tüm tuval temizlensin mi?",
@@ -128,14 +146,14 @@ fn button(cmd: Cmd, label: &str, cx: &Context<Drawt>) -> Stateful<Div> {
 }
 impl Drawt {
     fn btn(&self, cmd: Cmd, id: &str, tip: &str, cx: &Context<Self>) -> Stateful<Div> {
-        let t = ThemeColors::new(self.doc.dark);
+        let t = ThemeColors::new(self.book.doc.dark);
         let active = cmd == Cmd::Tool(self.tool);
-        let disabled = matches!(cmd, Cmd::Undo) && self.undo.is_empty() && self.edit.is_none()
-            || matches!(cmd, Cmd::Redo) && self.redo.is_empty();
+        let disabled = matches!(cmd, Cmd::Undo) && self.book.undo.is_empty() && self.edit.is_none()
+            || matches!(cmd, Cmd::Redo) && self.book.redo.is_empty();
         let col = if active { t.accent } else { t.fg };
         button(cmd, tip, cx)
             .size(px(if matches!(cmd, Cmd::Tool(_)) {
-                38.
+                if self.size.1 < 500. { 32. } else { 38. }
             } else {
                 32.
             }))
@@ -216,7 +234,7 @@ impl Drawt {
             .child(
                 button(
                     Cmd::Mode,
-                    if self.doc.infinite {
+                    if self.book.doc.infinite {
                         "Sabit sayfaya geç"
                     } else {
                         "Sonsuz tuvale geç"
@@ -229,11 +247,15 @@ impl Drawt {
                 .bg(rgb(t.hover))
                 .hover(move |x| x.bg(rgb(t.tint)))
                 .child(icon(
-                    if self.doc.infinite { "inf" } else { "page" },
+                    if self.book.doc.infinite {
+                        "inf"
+                    } else {
+                        "page"
+                    },
                     t.fg,
                     19.,
                 ))
-                .child(if self.doc.infinite {
+                .child(if self.book.doc.infinite {
                     "Sonsuz tuval"
                 } else {
                     "Sabit sayfa"
@@ -241,7 +263,7 @@ impl Drawt {
             )
             .child(self.btn(
                 Cmd::Theme,
-                if self.doc.dark { "sun" } else { "moon" },
+                if self.book.doc.dark { "sun" } else { "moon" },
                 "Temayı değiştir",
                 cx,
             ))
@@ -262,7 +284,7 @@ impl Drawt {
     fn options(&self, t: ThemeColors, cx: &Context<Self>) -> Div {
         let tool = self.active();
         let w = self.width();
-        let full = self.size.0 > 940.;
+        let full = self.size.0 > 957.;
         let mut bar = row()
             .absolute()
             .left_0()
@@ -275,15 +297,30 @@ impl Drawt {
             .child(
                 row()
                     .gap(px(8.))
-                    .w(px(if full { 145. } else { 113. }))
+                    .w(px(if full { 130. } else { 106. }))
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(icon(tool.info().0, t.accent, 18.))
                     .child(tool.info().1),
             );
-        if matches!(tool, Hand | Select | Photo) {
+        if self.selected.len() > 1 {
+            return bar
+                .child(divider(t))
+                .child(format!("{} nesne seçili", self.selected.len()))
+                .child(divider(t))
+                .child(self.btn(Cmd::Copy, "copy", "Kopyala   ⌘C", cx))
+                .child(self.btn(Cmd::Duplicate, "duplicate", "Çoğalt   ⌘D", cx))
+                .child(
+                    div()
+                        .ml(px(12.))
+                        .text_color(rgb(t.dim))
+                        .child("Taşımak için sürükle   ·   Silmek için Delete"),
+                );
+        }
+        if matches!(tool, Hand | Select | Photo | Lasso) {
             return bar
                 .child(divider(t))
                 .child(div().text_color(rgb(t.dim)).child(match tool {
+                    Lasso => "Nesnelerin çevresini çiz. Seçimi taşımak için sürükle.",
                     Hand => "Tuvali sürükle veya izleme dörtgeninde iki parmakla kaydır.",
                     Photo => "Görseli taşı veya sağ alt köşeden boyutlandır.",
                     _ => "Bir nesneyi tıklayıp taşı. Metni düzenlemek için çift tıkla.",
@@ -291,7 +328,7 @@ impl Drawt {
         }
         if tool != Eraser {
             bar = bar.child(divider(t)).child(
-                row().gap(px(if full { 5. } else { 1. })).children(
+                row().gap(px(if full { 5. } else { 0. })).children(
                     COLORS
                         .into_iter()
                         .zip([
@@ -311,7 +348,7 @@ impl Drawt {
                         .map(|(color, name)| {
                             let chosen = self.pigment() == color;
                             button(Cmd::Color(color), name, cx)
-                                .size(px(28.))
+                                .size(px(if full { 28. } else { 26. }))
                                 .rounded_full()
                                 .border_2()
                                 .border_color(rgb(if chosen { t.accent } else { t.panel }))
@@ -327,6 +364,25 @@ impl Drawt {
                         }),
                 ),
             );
+        }
+        if tool != Eraser {
+            let c = self.pigment();
+            bar = bar
+                .child(
+                    button(Cmd::Palette, "Renk seçici  ·  HEX ve RGB", cx)
+                        .ml(px(4.))
+                        .size(px(29.))
+                        .bg(rgb(t.hover))
+                        .hover(move |el| el.bg(rgb(t.tint)))
+                        .child(icon(
+                            "palette",
+                            if COLORS.contains(&c) { t.fg } else { c },
+                            21.,
+                        )),
+                )
+                .when(full, |el| {
+                    el.child(self.btn(Cmd::Sample, "sample", "Damlalık   I", cx))
+                });
         }
         let step = if matches!(tool, Text | Marker | Eraser) {
             2.
@@ -428,13 +484,13 @@ impl Drawt {
             self.notice.clone()
         } else if self.edit.is_some() {
             "⌘Enter ile bitir   ·   Esc ile vazgeç".into()
-        } else if self.selected.is_some() {
+        } else if !self.selected.is_empty() {
             "Silmek için Delete tuşuna bas".into()
         } else if self.tool == Text {
             "Yazmak veya düzenlemek için tıkla".into()
         } else if matches!(self.tool, Rect | Oval | Arrow | Line) {
             "Oranı veya açıyı sabitlemek için Shift’e bas".into()
-        } else if !self.doc.infinite {
+        } else if !self.book.doc.infinite {
             "1600 × 1000 px".into()
         } else {
             "Boşluk + sürükle ile gezin".into()
@@ -478,7 +534,7 @@ impl Drawt {
                     .h(px(28.))
                     .hover(move |x| x.bg(rgb(t.hover)))
                     .text_color(rgb(t.fg))
-                    .child(format!("%{:.0}", self.doc.zoom * 100.)),
+                    .child(format!("%{:.0}", self.book.doc.zoom * 100.)),
             )
             .child(self.btn(Cmd::Zoom(1.25), "plus", "Yakınlaştır   ⌘+", cx))
             .child(divider(t))
@@ -501,22 +557,31 @@ impl Drawt {
                 window.scale_factor()
             })
             .min(3960. / size.0.max(size.1));
-            let mut raster =
-                paint::Raster::new(self.doc.view(size), self.doc.zoom * ratio, self.doc.dark);
-            for it in &self.doc.items {
+            let mut raster = paint::Raster::new(
+                self.book.doc.view(size),
+                self.book.doc.zoom * ratio,
+                self.book.doc.dark,
+            );
+            for it in &self.book.doc.items {
                 raster.draw(it)
             }
             if let Some(Drag::Draw(it)) = &self.drag {
                 raster.draw(it)
             }
-            if let Some(i) = self.selected {
+            if let Some(Drag::LassoPath(pts)) = &self.drag
+                && pts.len() > 1
+            {
+                raster.lasso(pts, ratio)
+            }
+            for &i in &self.selected {
                 raster.overlay(
-                    &self.doc.items[i],
+                    &self.book.doc.items[i],
                     self.edit.as_ref().map(|e| (e.pos, e.all)),
                     ratio,
+                    self.selected.len() == 1,
                 )
             }
-            let pix = raster.finish(self.doc.infinite, true, ratio);
+            let pix = raster.finish(self.book.doc.infinite, true, ratio, self.book.doc.paper);
             let (w, h) = (pix.width(), pix.height());
             let mut bytes = pix.take();
             for p in bytes.chunks_exact_mut(4) {
@@ -534,8 +599,10 @@ impl Drawt {
 impl Render for Drawt {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let frame = self.scene(window);
-        let t = ThemeColors::new(self.doc.dark);
-        let cursor = if matches!(self.drag, Some(Drag::Pan(..))) {
+        let t = ThemeColors::new(self.book.doc.dark);
+        let cursor = if self.sampling {
+            CursorStyle::Crosshair
+        } else if matches!(self.drag, Some(Drag::Pan(..))) {
             CursorStyle::ClosedHand
         } else if self.space || self.tool == Hand {
             CursorStyle::OpenHand
@@ -555,6 +622,17 @@ impl Render for Drawt {
             .bottom(px(BOTTOM))
             .cursor(cursor)
             .overflow_hidden()
+            .on_drag_move(
+                cx.listener(|s, e: &DragMoveEvent<ExternalPaths>, window, cx| {
+                    s.file_drag = window
+                        .last_input_was_keyboard()
+                        .then(|| (e.drag(cx).clone(), e.bounds));
+                }),
+            )
+            .on_drop(cx.listener(Self::drop_files))
+            .drag_over::<ExternalPaths>(|style, _, _, _| {
+                style.border_2().border_color(rgb(0x4059db))
+            })
             .on_mouse_down(MouseButton::Left, cx.listener(Self::down))
             .on_mouse_down(MouseButton::Middle, cx.listener(Self::down))
             .on_mouse_move(cx.listener(Self::moved))
@@ -569,18 +647,21 @@ impl Render for Drawt {
                     || matches!(e.delta, ScrollDelta::Lines(_))
                 {
                     let f = (f32::from(delta.y) * 0.005).exp();
-                    s.doc.zoom_at(s.doc.zoom * f, s.world(e.position))
+                    let p = s.world(e.position);
+                    let doc = &mut s.book.doc;
+                    doc.zoom_at(doc.zoom * f, p)
                 } else {
-                    s.doc.center = s
-                        .doc
+                    let doc = &mut s.book.doc;
+                    doc.center = doc
                         .center
-                        .sub(Pt(delta.x.into(), delta.y.into()).mul(1. / s.doc.zoom))
+                        .sub(Pt(delta.x.into(), delta.y.into()).mul(1. / doc.zoom))
                 }
                 s.changed(cx);
             }))
             .on_pinch(cx.listener(|s, e: &PinchEvent, _, cx| {
-                s.doc
-                    .zoom_at(s.doc.zoom * (1. + e.delta), s.world(e.position));
+                let p = s.world(e.position);
+                let doc = &mut s.book.doc;
+                doc.zoom_at(doc.zoom * (1. + e.delta), p);
                 s.changed(cx)
             }))
             .child(
@@ -601,7 +682,13 @@ impl Render for Drawt {
             .track_focus(&self.focus)
             .on_action(cx.listener(|s, _: &Undo, _, cx| s.act(Cmd::Undo, cx)))
             .on_action(cx.listener(|s, _: &Redo, _, cx| s.act(Cmd::Redo, cx)))
-            .on_action(cx.listener(|s, _: &Paste, _, cx| s.act(Cmd::Paste, cx)))
+            .on_action(cx.listener(|s, _: &Paste, _, cx| s.clip_command(Cmd::Paste, cx)))
+            .on_action(cx.listener(|s, _: &AddTab, _, cx| s.act(Cmd::AddTab, cx)))
+            .on_action(cx.listener(|s, _: &ReopenTab, _, cx| s.act(Cmd::Reopen, cx)))
+            .on_action(cx.listener(|s, _: &CopyObjects, _, cx| s.clip_command(Cmd::Copy, cx)))
+            .on_action(cx.listener(|s, _: &CutObjects, _, cx| s.clip_command(Cmd::Cut, cx)))
+            .on_action(cx.listener(|s, _: &Duplicate, _, cx| s.clip_command(Cmd::Duplicate, cx)))
+            .on_action(cx.listener(|s, _: &SelectAll, _, cx| s.clip_command(Cmd::SelectAll, cx)))
             .on_action(cx.listener(|s, _: &Fit, _, cx| s.act(Cmd::Fit, cx)))
             .on_action(cx.listener(|s, _: &SavePng, _, cx| s.act(Cmd::SaveAs(false), cx)))
             .on_action(cx.listener(|s, _: &SaveJpg, _, cx| s.act(Cmd::SaveAs(true), cx)))
@@ -617,8 +704,33 @@ impl Render for Drawt {
             .child(board)
             .child(self.header(t, cx))
             .child(self.options(t, cx))
+            .child(self.tabs(t, cx))
             .child(self.rail(t, cx))
             .child(self.footer(t, cx))
+            .when(self.paper_menu, |root| root.child(self.papers(t, cx)))
+            .when(self.picker.is_some(), |root| {
+                root.child(self.color_panel(t, window, cx))
+            })
+            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
+                if let Some(p) = &mut s.picker
+                    && p.drag.is_some()
+                {
+                    if e.dragging() {
+                        p.point(Pt(e.position.x.into(), e.position.y.into()));
+                        cx.notify()
+                    } else {
+                        p.drag = None
+                    }
+                }
+            }))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|s, _, _, _| {
+                    if let Some(p) = &mut s.picker {
+                        p.drag = None
+                    }
+                }),
+            )
             .when(self.show_export, |root| {
                 root.child(
                     div()
@@ -634,6 +746,26 @@ impl Render for Drawt {
                         .rounded(px(11.))
                         .shadow_lg()
                         .bg(rgb(t.panel))
+                        .child(
+                            button(Cmd::PrintPaper, "Arka plan desenini çıktıya ekle", cx)
+                                .h(px(36.))
+                                .px(px(10.))
+                                .gap(px(7.))
+                                .hover(move |el| el.bg(rgb(t.hover)))
+                                .child(
+                                    row()
+                                        .size(px(16.))
+                                        .justify_center()
+                                        .rounded(px(4.))
+                                        .border_1()
+                                        .border_color(rgb(t.dim))
+                                        .when(self.book.doc.print_paper, |el| {
+                                            el.child(icon("done", t.accent, 14.))
+                                        }),
+                                )
+                                .child("Deseni dahil et")
+                                .child(spacer()),
+                        )
                         .children(
                             [(false, "PNG", "⌘S"), (true, "JPEG", "⇧⌘S")]
                                 .into_iter()
@@ -654,3 +786,5 @@ impl Render for Drawt {
             })
     }
 }
+
+include!("panels.rs");

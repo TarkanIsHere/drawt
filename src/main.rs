@@ -1,3 +1,12 @@
+mod book;
+mod commands;
+mod picker;
+mod selection;
+#[cfg(feature = "visual-test")]
+mod visual;
+use book::Book;
+use model::Paper;
+use picker::Picker;
 mod model;
 mod paint;
 mod ui;
@@ -8,11 +17,27 @@ use std::{path::PathBuf, sync::Arc, time::Duration};
 use unicode_segmentation::UnicodeSegmentation;
 
 const LEFT: f32 = 60.;
-const TOP: f32 = 108.;
+const TOP: f32 = 144.;
 const BOTTOM: f32 = 40.;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Cmd {
+    AddTab,
+    Tab(usize),
+    CloseTab(usize),
+    Reopen,
+    Rename,
+    Copy,
+    Cut,
+    Duplicate,
+    SelectAll,
+    PaperMenu,
+    Paper(Paper),
+    PrintPaper,
+    Palette,
+    Apply,
+    Sample,
+
     Tool(Tool),
     Color(u32),
     Width(f32),
@@ -31,6 +56,7 @@ enum Cmd {
 }
 enum Drag {
     Draw(Item),
+    LassoPath(Vec<Pt>),
     Pan(Pt, Pt),
     Move {
         idx: usize,
@@ -47,18 +73,25 @@ struct Edit {
 }
 struct Drawt {
     focus: FocusHandle,
-    doc: Doc,
+    book: Book,
+    file_drag: Option<(ExternalPaths, Bounds<Pixels>)>,
+    copied: Option<(u64, Scene)>,
+    rename: Option<(String, bool)>,
+    paper_menu: bool,
+    picker: Option<Picker>,
+    sampling: bool,
+    hue: Arc<RenderImage>,
+    gradient: Option<(f32, Arc<RenderImage>)>,
     path: PathBuf,
-    undo: Vec<Scene>,
-    redo: Vec<Scene>,
+
     tool: Tool,
     drag: Option<Drag>,
-    selected: Option<usize>,
+    selected: Vec<usize>,
     edit: Option<Edit>,
     space: bool,
     color: u32,
     highlight: u32,
-    widths: [f32; 12],
+    widths: [f32; 13],
     size: Pt,
     show_export: bool,
     frame: Option<Arc<RenderImage>>,
@@ -73,40 +106,18 @@ impl Drawt {
         #[cfg(feature = "visual-test")]
         if let Some(folder) = std::env::var_os("DRAWT_VISUAL_TEST") {
             let dir = PathBuf::from(folder);
-            cx.on_next_frame(window, move |_, win, cx| {
-                cx.on_next_frame(win, move |s, win, cx| {
-                    win.render_to_image()
-                        .unwrap()
-                        .save(dir.join("light.png"))
-                        .unwrap();
-                    s.doc.dark = true;
-                    s.doc.infinite = false;
-                    s.doc.fit(s.size);
-                    s.show_export = true;
-                    s.begin_text(Pt(-350., -140.), None);
-                    s.insert("Çizim defteri  •  İstanbul\nİğde, çiçek ve gökyüzü");
-                    let mut arrow = Item::new(Arrow, COLORS[8], 8., Pt(-360., -24.));
-                    arrow.extend(Pt(215., -24.), false);
-                    s.doc.items.push(Arc::new(arrow));
-                    s.update_view(cx);
-                    cx.on_next_frame(win, move |_, win, cx| {
-                        win.render_to_image()
-                            .unwrap()
-                            .save(dir.join("dark.png"))
-                            .unwrap();
-                        cx.quit();
-                    });
-                });
-            });
+            assert_eq!(Doc::path().parent(), Some(dir.as_path()));
+            assert!(!dir.join("oturum.json").exists() && !dir.join("tuval.json").exists());
+            visual::schedule(window, cx.entity(), dir, 0);
         }
-        let mut path = Doc::path();
+        let mut path = Doc::path().with_file_name("oturum.json");
         let mut notice = String::new();
-        let doc = Doc::load(&path).unwrap_or_else(|_| {
+        let book = Book::read(&path).unwrap_or_else(|_| {
             path.set_file_name(format!("kurtarma-{}.json", std::process::id()));
             notice = "Kayıt okunamadı. Yeni çalışma ayrı bir dosyaya kaydedilecek.".into();
-            Doc::default()
+            Book::new(Doc::default())
         });
-        cx.set_window_appearance(Some(if doc.dark {
+        cx.set_window_appearance(Some(if book.doc.dark {
             WindowAppearance::Dark
         } else {
             WindowAppearance::Light
@@ -121,18 +132,24 @@ impl Drawt {
         cx.on_release(|this, _| this.flush()).detach();
         Self {
             focus,
-            doc,
+            book,
             path,
-            undo: vec![],
-            redo: vec![],
+            copied: None,
+            file_drag: None,
+            rename: None,
+            paper_menu: false,
+            picker: None,
+            sampling: false,
+            hue: Arc::new(picker::gradient(None)),
+            gradient: None,
             tool: Pen,
             drag: None,
-            selected: None,
+            selected: vec![],
             edit: None,
             space: false,
             color: INK,
             highlight: COLORS[5],
-            widths: [1., 1., 3., 12., 28., 24., 3., 3., 3., 3., 28., 1.],
+            widths: [1., 1., 3., 12., 28., 24., 3., 3., 3., 3., 28., 1., 1.],
             size: Pt::default(),
             show_export: false,
             frame: None,
@@ -147,7 +164,7 @@ impl Drawt {
         if !self.pending {
             return;
         }
-        match self.doc.save(&self.path) {
+        match self.book.save(&self.path) {
             Ok(()) => {
                 self.pending = false;
                 self.status = "Kaydedildi".into()
@@ -177,28 +194,35 @@ impl Drawt {
         }));
     }
     fn remember(&mut self, before: Scene) {
-        if self.undo.len() >= 100 {
-            self.undo.remove(0);
+        if self.book.undo.len() >= 100 {
+            self.book.undo.remove(0);
         }
-        self.undo.push(before);
-        self.redo.clear()
+        self.book.undo.push(before);
+        self.book.redo.clear()
     }
     fn checkpoint(&mut self) {
-        self.remember(self.doc.items.clone())
+        self.remember(self.book.doc.items.clone())
+    }
+    fn single(&self) -> Option<usize> {
+        if self.selected.len() == 1 {
+            Some(self.selected[0])
+        } else {
+            None
+        }
     }
     fn active(&self) -> Tool {
-        self.selected
-            .map(|i| self.doc.items[i].tool)
+        self.single()
+            .map(|i| self.book.doc.items[i].tool)
             .unwrap_or(self.tool)
     }
     fn width(&self) -> f32 {
-        self.selected
-            .map(|i| self.doc.items[i].width)
+        self.single()
+            .map(|i| self.book.doc.items[i].width)
             .unwrap_or(self.widths[self.tool as usize])
     }
     fn pigment(&self) -> u32 {
-        self.selected
-            .map(|i| self.doc.items[i].color)
+        self.single()
+            .map(|i| self.book.doc.items[i].color)
             .unwrap_or(if self.tool == Marker {
                 self.highlight
             } else {
@@ -207,40 +231,44 @@ impl Drawt {
     }
     fn world(&self, pos: Point<Pixels>) -> Pt {
         let p = Pt(f32::from(pos.x) - LEFT, f32::from(pos.y) - TOP);
-        self.doc.view(self.size).0.add(p.mul(1. / self.doc.zoom))
+        self.book
+            .doc
+            .view(self.size)
+            .0
+            .add(p.mul(1. / self.book.doc.zoom))
     }
     fn finish_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(e) = self.edit.take() {
-            let it = &self.doc.items[e.idx];
+            let it = &self.book.doc.items[e.idx];
             let empty = it.text.trim().is_empty();
             let original = e.before.get(e.idx);
             let modified = original
                 .map(|old| old.text != it.text || old.width != it.width || old.color != it.color)
                 .unwrap_or(!empty);
             if empty {
-                self.doc.items.remove(e.idx);
+                self.book.doc.items.remove(e.idx);
             }
             if modified {
                 self.remember(e.before);
             }
-            self.selected = None;
+            self.selected.clear();
             self.changed(cx)
         }
     }
     fn begin_text(&mut self, p: Pt, hit: Option<usize>) {
-        let before = self.doc.items.clone();
+        let before = self.book.doc.items.clone();
         let idx = hit.unwrap_or_else(|| {
-            self.doc.items.push(Arc::new(Item::new(
+            self.book.doc.items.push(Arc::new(Item::new(
                 Text,
                 self.color,
                 self.widths[Text as usize],
                 p,
             )));
-            self.doc.items.len() - 1
+            self.book.doc.items.len() - 1
         });
-        let pos = paint::index_at(&self.doc.items[idx], p);
+        let pos = paint::index_at(&self.book.doc.items[idx], p);
         self.tool = Text;
-        self.selected = Some(idx);
+        self.selected = vec![idx];
         self.edit = Some(Edit {
             idx,
             pos,
@@ -250,7 +278,7 @@ impl Drawt {
     }
     fn insert(&mut self, s: &str) {
         if let Some(e) = &mut self.edit {
-            let it = Arc::make_mut(&mut self.doc.items[e.idx]);
+            let it = Arc::make_mut(&mut self.book.doc.items[e.idx]);
             if e.all {
                 it.text.clear();
                 e.pos = 0;
@@ -267,7 +295,17 @@ impl Drawt {
     fn down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.focus.focus(window, cx);
         self.notice.clear();
-        if self.show_export {
+        if self.sampling {
+            let c = paint::sample(&self.book.doc, self.world(e.position));
+            self.sampling = false;
+            self.act(Cmd::Color(c), cx);
+            self.notice = format!("#{c:06X} seçildi");
+            return;
+        }
+        self.finish_rename(cx);
+        if self.show_export || self.picker.is_some() || self.paper_menu {
+            self.picker = None;
+            self.paper_menu = false;
             self.show_export = false;
             cx.notify();
             return;
@@ -276,14 +314,14 @@ impl Drawt {
         if self.space || self.tool == Hand || e.button == MouseButton::Middle {
             self.drag = Some(Drag::Pan(
                 Pt(e.position.x.into(), e.position.y.into()),
-                self.doc.center,
+                self.book.doc.center,
             ));
             cx.notify();
             return;
         }
         if let Some(edit) = &mut self.edit {
-            let it = &self.doc.items[edit.idx];
-            if it.bounds().pad(4. / self.doc.zoom).has(p) {
+            let it = &self.book.doc.items[edit.idx];
+            if it.bounds().pad(4. / self.book.doc.zoom).has(p) {
                 edit.pos = paint::index_at(it, p);
                 edit.all = e.click_count >= 2;
                 self.update_view(cx);
@@ -291,38 +329,61 @@ impl Drawt {
             }
         }
         self.finish_edit(cx);
-        if !self.doc.infinite && !SHEET.has(p) {
+        if !self.book.doc.infinite && !SHEET.has(p) {
             return;
         }
-        let tol = 5. / self.doc.zoom;
-        let resize = self.selected.filter(|&i| {
-            self.doc.items[i].tool == Photo
-                && self.doc.items[i].bounds().1.sub(p).length() < tol * 2.5
+        let tol = 5. / self.book.doc.zoom;
+        let resize = self.single().filter(|&i| {
+            self.book.doc.items[i].tool == Photo
+                && self.book.doc.items[i].bounds().1.sub(p).length() < tol * 2.5
         });
-        self.selected = None;
-        if self.tool == Text {
+        if self.tool == Lasso {
+            self.selected.clear();
+            self.drag = Some(Drag::LassoPath(vec![p]));
+        } else if self.tool == Text {
+            self.selected.clear();
             let hit = self
+                .book
                 .doc
                 .items
                 .iter()
                 .rposition(|x| x.tool == Text && x.hit(p, tol));
             self.begin_text(p, hit);
         } else if self.tool == Select {
-            if let Some(idx) = resize.or_else(|| self.doc.items.iter().rposition(|x| x.hit(p, tol)))
+            let items = &self.book.doc.items;
+            let hit = resize.or_else(|| items.iter().rposition(|x| x.hit(p, tol)));
+            let in_group = self.selected.len() > 1
+                && selection::group_bounds(items, &self.selected)
+                    .is_some_and(|b| b.pad(tol).has(p));
+            if e.modifiers.shift {
+                if let Some(i) = hit {
+                    if self.selected.contains(&i) {
+                        self.selected.retain(|&x| x != i)
+                    } else {
+                        self.selected.push(i);
+                        self.selected.sort_unstable()
+                    }
+                }
+            } else if let Some(idx) = hit
+                && e.click_count >= 2
+                && items[idx].tool == Text
             {
-                if e.click_count >= 2 && self.doc.items[idx].tool == Text {
-                    self.begin_text(p, Some(idx))
-                } else {
-                    self.selected = Some(idx);
+                self.begin_text(p, Some(idx));
+            } else {
+                if !in_group {
+                    self.selected = hit.into_iter().collect()
+                }
+                if let Some(&idx) = self.selected.first() {
                     self.drag = Some(Drag::Move {
                         idx,
                         start: p,
-                        before: self.doc.items.clone(),
+                        before: items.clone(),
                         resize: resize.is_some(),
                     })
                 }
             }
         } else {
+            self.selected.clear();
             self.drag = Some(Drag::Draw(Item::new(
                 self.tool,
                 self.pigment(),
@@ -344,9 +405,14 @@ impl Drawt {
         match self.drag.as_mut().unwrap() {
             Drag::Pan(start, center) => {
                 let pos = Pt(e.position.x.into(), e.position.y.into());
-                self.doc.center = center.sub(pos.sub(*start).mul(1. / self.doc.zoom));
+                self.book.doc.center = center.sub(pos.sub(*start).mul(1. / self.book.doc.zoom));
             }
             Drag::Draw(it) => it.extend(p, e.modifiers.shift),
+            Drag::LassoPath(pts) => {
+                if pts.last().unwrap().sub(p).length() * self.book.doc.zoom > 1.5 {
+                    pts.push(p)
+                }
+            }
             Drag::Move {
                 idx,
                 start,
@@ -354,22 +420,35 @@ impl Drawt {
                 resize,
             } => {
                 let diff = p.sub(*start);
-                let it = Arc::make_mut(&mut self.doc.items[*idx]);
-                let pts = &before[*idx].pts;
-                if *resize {
-                    let d = pts[1].sub(pts[0]);
-                    let factor = ((d.0 + diff.0) / d.0).clamp(0.02, 100.);
-                    it.pts[1] = pts[0].add(d.mul(factor));
-                } else {
-                    for (pt, orig) in it.pts.iter_mut().zip(pts) {
-                        *pt = orig.add(diff)
+                for &i in &self.selected {
+                    let it = Arc::make_mut(&mut self.book.doc.items[i]);
+                    let pts = &before[i].pts;
+                    if *resize && i == *idx {
+                        let d = pts[1].sub(pts[0]);
+                        let factor = ((d.0 + diff.0) / d.0).clamp(0.02, 100.);
+                        it.pts[1] = pts[0].add(d.mul(factor))
+                    } else {
+                        for (pt, orig) in it.pts.iter_mut().zip(pts) {
+                            *pt = orig.add(diff)
+                        }
                     }
                 }
             }
         }
         self.update_view(cx)
     }
-    fn up(&mut self, e: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn up(&mut self, e: &MouseUpEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // GPUI suppresses hover after a keyboard shortcut, even for FileDrop events.
+        // In that case on_drop is skipped, but the capture phase still sees the release.
+        if window.last_input_was_keyboard()
+            && cx.has_active_drag()
+            && let Some((paths, bounds)) = self.file_drag.take()
+            && bounds.contains(&e.position)
+        {
+            self.drop_files(&paths, window, cx);
+            cx.stop_active_drag(window);
+            return;
+        }
         let p = self.world(e.position);
         if let Some(Drag::Draw(it)) = &mut self.drag
             && p != it.pts[0]
@@ -381,11 +460,21 @@ impl Drawt {
     fn end_drag(&mut self, cx: &mut Context<Self>) {
         if let Some(drag) = self.drag.take() {
             match drag {
+                Drag::LassoPath(poly) => {
+                    self.selected = selection::lasso(&self.book.doc.items, &poly);
+                    if !self.selected.is_empty() {
+                        self.tool = Select;
+                    }
+                    self.update_view(cx);
+                    return;
+                }
                 Drag::Draw(it) if it.tool.free() || it.pts.len() > 1 => {
                     self.checkpoint();
-                    self.doc.items.push(Arc::new(it))
+                    self.book.doc.items.push(Arc::new(it))
                 }
-                Drag::Move { idx, before, .. } if before[idx].pts != self.doc.items[idx].pts => {
+                Drag::Move { idx, before, .. }
+                    if before[idx].pts != self.book.doc.items[idx].pts =>
+                {
                     self.remember(before)
                 }
                 _ => {}
@@ -393,52 +482,11 @@ impl Drawt {
             self.changed(cx)
         }
     }
-    fn paste(&mut self, cx: &mut Context<Self>) -> anyhow::Result<()> {
-        let clip = cx
-            .read_from_clipboard()
-            .ok_or_else(|| anyhow::anyhow!("Pano boş"))?;
-        let bytes = match clip.entries.into_iter().next() {
-            Some(ClipboardEntry::Image(img)) => img.bytes,
-            Some(ClipboardEntry::ExternalPaths(paths)) if !paths.paths().is_empty() => {
-                std::fs::read(&paths.paths()[0])?
-            }
-            Some(ClipboardEntry::String(s)) => {
-                if self.edit.is_none() {
-                    self.begin_text(
-                        self.doc.center.sub(self.size.mul(0.18 / self.doc.zoom)),
-                        None,
-                    )
-                }
-                self.insert(&s.text);
-                self.changed(cx);
-                return Ok(());
-            }
-            _ => anyhow::bail!("Panoda görsel veya metin bulunamadı"),
-        };
-        let pic = Picture::decode(&bytes).map_err(|_| anyhow::anyhow!("Bu görsel açılamadı"))?;
-        let pix = pic.pixels().unwrap();
-        let image_size = Pt(pix.width() as f32, pix.height() as f32);
-        let viewport = self.size.mul(0.75 / self.doc.zoom);
-        let factor = (viewport.0 / image_size.0)
-            .min(viewport.1 / image_size.1)
-            .min(1.);
-        let half = image_size.mul(factor * 0.5);
-        self.finish_edit(cx);
-        self.checkpoint();
-        let mut it = Item::new(Photo, INK, 1., self.doc.center.sub(half));
-        it.pts.push(self.doc.center.add(half));
-        it.picture = Some(Arc::new(pic));
-        self.tool = Select;
-        self.selected = Some(self.doc.items.len());
-        self.doc.items.push(Arc::new(it));
-        self.changed(cx);
-        Ok(())
-    }
     fn save_as(&mut self, jpeg: bool, cx: &mut Context<Self>) {
         let desktop = PathBuf::from(std::env::var_os("HOME").unwrap()).join("Desktop");
         let ext = if jpeg { "jpg" } else { "png" };
         let popup = cx.prompt_for_new_path(&desktop, Some(&format!("Drawt.{ext}")));
-        let doc = self.doc.clone();
+        let doc = self.book.doc.clone();
         cx.spawn(async move |this, cx| {
             let result = async {
                 let Some(mut path) = popup.await?? else {
@@ -475,6 +523,14 @@ impl Drawt {
     fn act(&mut self, cmd: Cmd, cx: &mut Context<Self>) {
         self.end_drag(cx);
         self.notice.clear();
+        self.finish_rename(cx);
+        if cmd != Cmd::PaperMenu {
+            self.paper_menu = false
+        }
+        if !matches!(cmd, Cmd::Palette | Cmd::Apply) {
+            self.picker = None
+        }
+        self.sampling = false;
         if cmd != Cmd::Export {
             self.show_export = false
         }
@@ -489,9 +545,81 @@ impl Drawt {
                 | Cmd::Done
         ) {
             self.finish_edit(cx);
-            self.selected = None
+            self.selected.clear()
         }
         match cmd {
+            Cmd::Tab(_) | Cmd::AddTab | Cmd::Reopen | Cmd::CloseTab(_) | Cmd::Rename => {
+                self.finish_edit(cx);
+                self.selected.clear();
+                match cmd {
+                    Cmd::Tab(i) => self.book.switch(i),
+                    Cmd::AddTab => self.book.add(),
+                    Cmd::CloseTab(i) => self.book.close(i),
+                    Cmd::Reopen => self.book.reopen(),
+                    Cmd::Rename => self.rename = Some((self.book.name.clone(), true)),
+                    _ => unreachable!(),
+                }
+                self.space = false;
+                if self.tool == Text {
+                    self.tool = Pen
+                }
+            }
+            Cmd::PaperMenu => {
+                self.paper_menu = !self.paper_menu;
+                cx.notify();
+                return;
+            }
+            Cmd::Paper(p) => self.book.doc.paper = p,
+            Cmd::PrintPaper => {
+                self.book.doc.print_paper = !self.book.doc.print_paper;
+                self.show_export = true
+            }
+            Cmd::Palette => {
+                self.picker = if self.picker.is_none() {
+                    Some(Picker::new(self.pigment()))
+                } else {
+                    None
+                };
+                cx.notify();
+                return;
+            }
+            Cmd::Sample => {
+                self.sampling = true;
+                self.notice = "Tuvalden renk seç   ·   Esc ile vazgeç".into();
+                cx.notify();
+                return;
+            }
+            Cmd::Apply => {
+                if let Some(p) = &mut self.picker
+                    && p.commit()
+                {
+                    let c = p.hsv.rgb();
+                    self.act(Cmd::Color(c), cx)
+                }
+                cx.notify();
+                return;
+            }
+            Cmd::SelectAll => {
+                if let Some(e) = &mut self.edit {
+                    e.all = true
+                } else {
+                    self.tool = Select;
+                    self.selected = self
+                        .book
+                        .doc
+                        .items
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(i, x)| (x.tool != Eraser).then_some(i))
+                        .collect()
+                }
+                self.update_view(cx);
+                return;
+            }
+            Cmd::Copy | Cmd::Cut | Cmd::Duplicate => {
+                self.copy_selection(cmd, cx);
+                return;
+            }
             Cmd::Tool(t) => {
                 self.tool = t;
                 self.update_view(cx);
@@ -503,11 +631,11 @@ impl Drawt {
                 } else {
                     self.color = c
                 }
-                if let Some(i) = self.selected {
+                if let Some(i) = self.single() {
                     if self.edit.is_none() {
                         self.checkpoint()
                     }
-                    Arc::make_mut(&mut self.doc.items[i]).color = c
+                    Arc::make_mut(&mut self.book.doc.items[i]).color = c
                 } else {
                     cx.notify();
                     return;
@@ -520,31 +648,22 @@ impl Drawt {
                     if tool == Text { 180. } else { 120. },
                 );
                 self.widths[tool as usize] = w;
-                if let Some(i) = self.selected {
+                if let Some(i) = self.single() {
                     if self.edit.is_none() {
                         self.checkpoint()
                     }
-                    Arc::make_mut(&mut self.doc.items[i]).width = w
+                    Arc::make_mut(&mut self.book.doc.items[i]).width = w
                 } else {
                     cx.notify();
                     return;
                 }
             }
-            Cmd::Undo => {
-                if let Some(prev) = self.undo.pop() {
-                    self.redo.push(std::mem::replace(&mut self.doc.items, prev))
-                }
-            }
-            Cmd::Redo => {
-                if let Some(next) = self.redo.pop() {
-                    self.undo.push(std::mem::replace(&mut self.doc.items, next))
-                }
-            }
+            Cmd::Undo | Cmd::Redo => self.book.undo_redo(cmd == Cmd::Redo),
             Cmd::Clear => {
-                if !self.doc.items.is_empty() {
+                if !self.book.doc.items.is_empty() {
                     self.checkpoint();
-                    self.doc.items.clear();
-                    self.doc.fit(self.size)
+                    self.book.doc.items.clear();
+                    self.book.doc.fit(self.size)
                 }
             }
             Cmd::Paste => {
@@ -555,20 +674,23 @@ impl Drawt {
                 return;
             }
             Cmd::Theme => {
-                self.doc.dark = !self.doc.dark;
-                cx.set_window_appearance(Some(if self.doc.dark {
+                self.book.doc.dark = !self.book.doc.dark;
+                cx.set_window_appearance(Some(if self.book.doc.dark {
                     WindowAppearance::Dark
                 } else {
                     WindowAppearance::Light
                 }))
             }
             Cmd::Mode => {
-                self.doc.infinite = !self.doc.infinite;
-                self.doc.fit(self.size)
+                self.book.doc.infinite = !self.book.doc.infinite;
+                self.book.doc.fit(self.size)
             }
-            Cmd::Fit => self.doc.fit(self.size),
-            Cmd::Zoom(f) => self.doc.zoom_at(self.doc.zoom * f, self.doc.center),
-            Cmd::Reset => self.doc.zoom = 1.,
+            Cmd::Fit => self.book.doc.fit(self.size),
+            Cmd::Zoom(f) => {
+                let doc = &mut self.book.doc;
+                doc.zoom_at(doc.zoom * f, doc.center)
+            }
+            Cmd::Reset => self.book.doc.zoom = 1.,
             Cmd::Export => {
                 self.show_export = !self.show_export;
                 cx.notify();
@@ -585,6 +707,9 @@ impl Drawt {
     }
     fn key(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let k = &e.keystroke;
+        if self.input_key(k, cx) {
+            return;
+        }
         let key = k.key.as_str();
         let m = k.modifiers;
         if m.platform || m.control {
@@ -594,9 +719,42 @@ impl Drawt {
                     cx.quit();
                     return;
                 }
+                "w" if self.book.tabs.len() > 1 => {
+                    self.act(Cmd::CloseTab(self.book.active), cx);
+                    return;
+                }
                 "w" => {
                     self.flush();
                     window.remove_window();
+                    return;
+                }
+                "t" | "n" => {
+                    self.act(if m.shift { Cmd::Reopen } else { Cmd::AddTab }, cx);
+                    return;
+                }
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" => {
+                    self.act(Cmd::Tab(key.parse::<usize>().unwrap() - 1), cx);
+                    return;
+                }
+                "tab" | "[" | "]" => {
+                    let n = self.book.tabs.len();
+                    let i = (self.book.active + if m.shift || key == "[" { n - 1 } else { 1 }) % n;
+                    self.act(Cmd::Tab(i), cx);
+                    return;
+                }
+                "c" | "x" | "d" if self.edit.is_none() => {
+                    self.act(
+                        match key {
+                            "c" => Cmd::Copy,
+                            "x" => Cmd::Cut,
+                            _ => Cmd::Duplicate,
+                        },
+                        cx,
+                    );
+                    return;
+                }
+                "a" if self.edit.is_none() => {
+                    self.act(Cmd::SelectAll, cx);
                     return;
                 }
                 "s" | "e" => {
@@ -631,7 +789,7 @@ impl Drawt {
                 "c" | "x" if self.edit.is_some() => {
                     let i = self.edit.as_ref().unwrap().idx;
                     cx.write_to_clipboard(ClipboardItem::new_string(
-                        self.doc.items[i].text.clone(),
+                        self.book.doc.items[i].text.clone(),
                     ));
                     if key == "x" {
                         self.edit.as_mut().unwrap().all = true;
@@ -650,18 +808,21 @@ impl Drawt {
         }
         if key == "escape" {
             if let Some(edit) = self.edit.take() {
-                self.doc.items = edit.before;
+                self.book.doc.items = edit.before;
             }
             if let Some(Drag::Move { before, .. }) = self.drag.take() {
-                self.doc.items = before;
+                self.book.doc.items = before;
             }
-            self.selected = None;
+            self.selected.clear();
             self.show_export = false;
+            self.sampling = false;
+            self.paper_menu = false;
+            self.notice.clear();
             self.changed(cx);
             return;
         }
         if let Some(edit) = &mut self.edit {
-            let item = Arc::make_mut(&mut self.doc.items[edit.idx]);
+            let item = Arc::make_mut(&mut self.book.doc.items[edit.idx]);
             let t = &mut item.text;
             let prev = t[..edit.pos]
                 .grapheme_indices(true)
@@ -712,17 +873,13 @@ impl Drawt {
             return;
         }
         match key {
+            "i" => self.act(Cmd::Sample, cx),
+            "f2" => self.act(Cmd::Rename, cx),
             "space" => {
                 self.space = true;
                 cx.notify()
             }
-            "backspace" | "delete" => {
-                if let Some(idx) = self.selected.take() {
-                    self.checkpoint();
-                    self.doc.items.remove(idx);
-                    self.changed(cx)
-                }
-            }
+            "backspace" | "delete" => self.delete_selected(cx),
             "[" => self.act(Cmd::Width(self.width() - 1.), cx),
             "]" => self.act(Cmd::Width(self.width() + 1.), cx),
             _ => {
@@ -737,7 +894,21 @@ impl Drawt {
 actions!(
     drawt,
     [
-        Quit, Undo, Redo, Paste, SavePng, SaveJpg, Fit, Theme, SwitchMode
+        Quit,
+        Undo,
+        Redo,
+        Paste,
+        SavePng,
+        SaveJpg,
+        Fit,
+        Theme,
+        SwitchMode,
+        AddTab,
+        ReopenTab,
+        CopyObjects,
+        Duplicate,
+        SelectAll,
+        CutObjects
     ]
 );
 fn main() {
@@ -750,6 +921,12 @@ fn main() {
         .detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([
+            KeyBinding::new("cmd-t", AddTab, None),
+            KeyBinding::new("cmd-shift-t", ReopenTab, None),
+            KeyBinding::new("cmd-c", CopyObjects, None),
+            KeyBinding::new("cmd-x", CutObjects, None),
+            KeyBinding::new("cmd-d", Duplicate, None),
+            KeyBinding::new("cmd-a", SelectAll, None),
             KeyBinding::new("cmd-q", Quit, None),
             KeyBinding::new("cmd-z", Undo, None),
             KeyBinding::new("cmd-shift-z", Redo, None),
@@ -761,6 +938,9 @@ fn main() {
         cx.set_menus([
             Menu::new("Drawt").items([MenuItem::action("Drawt’tan Çık", Quit)]),
             Menu::new("Dosya").items([
+                MenuItem::action("Yeni Sekme", AddTab),
+                MenuItem::action("Kapatılan Sekmeyi Aç", ReopenTab),
+                MenuItem::separator(),
                 MenuItem::action("PNG Olarak Kaydet…", SavePng),
                 MenuItem::action("JPEG Olarak Kaydet…", SaveJpg),
             ]),
@@ -768,7 +948,11 @@ fn main() {
                 MenuItem::action("Geri Al", Undo),
                 MenuItem::action("Yinele", Redo),
                 MenuItem::separator(),
+                MenuItem::action("Kes", CutObjects),
+                MenuItem::action("Kopyala", CopyObjects),
                 MenuItem::action("Yapıştır", Paste),
+                MenuItem::action("Çoğalt", Duplicate),
+                MenuItem::action("Tümünü Seç", SelectAll),
             ]),
             Menu::new("Görünüm").items([
                 MenuItem::action("Ekrana Sığdır", Fit),

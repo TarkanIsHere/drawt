@@ -69,14 +69,16 @@ pub enum Tool {
     Oval,
     Text,
     Photo,
+    Lasso,
 }
 use Tool::*;
-pub const TOOLS: [Tool; 11] = [
-    Select, Hand, Pen, Brush, Marker, Eraser, Line, Arrow, Rect, Oval, Text,
+pub const TOOLS: [Tool; 12] = [
+    Select, Lasso, Hand, Pen, Brush, Marker, Eraser, Line, Arrow, Rect, Oval, Text,
 ];
 impl Tool {
     pub fn info(self) -> (&'static str, &'static str, &'static str) {
         match self {
+            Lasso => ("lasso", "Kement", "q"),
             Select => ("select", "Seç", "v"),
             Hand => ("hand", "Taşı", "h"),
             Pen => ("pen", "Kalem", "p"),
@@ -253,9 +255,31 @@ impl Item {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub enum Paper {
+    #[default]
+    Dots,
+    Plain,
+    Grid,
+    Ruled,
+}
+impl Paper {
+    pub fn info(self) -> (&'static str, &'static str) {
+        match self {
+            Self::Dots => ("dots", "Noktalı"),
+            Self::Plain => ("plain", "Düz"),
+            Self::Grid => ("grid", "Kareli"),
+            Self::Ruled => ("ruled", "Çizgili"),
+        }
+    }
+}
 pub type Scene = Vec<Arc<Item>>;
 #[derive(Clone, Serialize, Deserialize)]
 pub struct Doc {
+    #[serde(default)]
+    pub paper: Paper,
+    #[serde(default)]
+    pub print_paper: bool,
     pub items: Scene,
     pub infinite: bool,
     pub dark: bool,
@@ -267,6 +291,8 @@ impl Default for Doc {
         Self {
             items: vec![],
             infinite: true,
+            paper: Paper::Dots,
+            print_paper: false,
             dark: false,
             center: Pt(0., 0.),
             zoom: 1.,
@@ -320,6 +346,11 @@ impl Doc {
             return Ok(Self::default());
         }
         let mut doc: Self = serde_json::from_slice(&fs::read(path)?)?;
+        doc.validate()?;
+        Ok(doc)
+    }
+    pub fn validate(&mut self) -> Result<()> {
+        let doc = self;
         // A click with the text tool can leave a provisional empty label during autosave.
         doc.items
             .retain(|it| it.tool != Text || !it.text.trim().is_empty());
@@ -327,13 +358,15 @@ impl Doc {
             (0.025..=16.).contains(&doc.zoom)
                 && doc.items.iter().all(|x| !x.pts.is_empty()
                     && x.width > 0.
+                    && !matches!(x.tool, Select | Hand | Lasso)
                     && (x.tool != Photo
                         || (x.pts.len() == 2
                             && x.picture.as_ref().is_some_and(|img| img.pixels().is_some())))),
             "Kayıt geçersiz"
         );
-        Ok(doc)
+        Ok(())
     }
+    #[cfg(test)]
     pub fn save(&self, path: &Path) -> Result<()> {
         fs::create_dir_all(path.parent().unwrap())?;
         let tmp = path.with_extension(format!("{}.tmp", std::process::id()));

@@ -248,7 +248,7 @@ impl Raster {
             line(&mut self.pm, &path, &paint, w, cap)
         }
     }
-    pub fn overlay(&mut self, it: &Item, edit: Option<(usize, bool)>, ratio: f32) {
+    pub fn overlay(&mut self, it: &Item, edit: Option<(usize, bool)>, ratio: f32, single: bool) {
         let mut blue = ink(if self.dark { 0x88aeff } else { 0x4261e8 });
         if let Some(rect) = self.rect(it.bounds().pad(4. * ratio / self.scale)) {
             let border = PathBuilder::from_rect(rect);
@@ -268,7 +268,7 @@ impl Raster {
                         fill(&mut self.pm, &PathBuilder::from_rect(r), &blue)
                     }
                 }
-            } else if it.tool == Photo {
+            } else if single && it.tool == Photo {
                 let x = rect.right();
                 let y = rect.bottom();
                 if let Some(dot) = PathBuilder::from_circle(x, y, 5. * ratio) {
@@ -277,11 +277,36 @@ impl Raster {
             }
         }
     }
-    pub fn finish(self, infinite: bool, screen: bool, ratio: f32) -> Pixmap {
+    pub fn lasso(&mut self, pts: &[Pt], ratio: f32) {
+        let mut path = PathBuilder::new();
+        for (i, &p) in pts.iter().enumerate() {
+            let Pt(x, y) = self.xy(p);
+            if i == 0 {
+                path.move_to(x, y)
+            } else {
+                path.line_to(x, y)
+            }
+        }
+        path.close();
+        if let Some(shape) = path.finish() {
+            let mut p = ink(0x496df5);
+            p.set_color(rgb(0x496df5, 32));
+            self.pm
+                .fill_path(&shape, &p, FillRule::EvenOdd, Transform::identity(), None);
+            line(
+                &mut self.pm,
+                &shape,
+                &ink(0x557bff),
+                1.6 * ratio,
+                LineCap::Round,
+            )
+        }
+    }
+    pub fn finish(self, infinite: bool, screen: bool, ratio: f32, pattern: Paper) -> Pixmap {
         let mut bg = Pixmap::new(self.pm.width(), self.pm.height()).unwrap();
         let paper = if self.dark { 0x1c1e25 } else { 0xffffff };
         bg.fill(rgb(paper, 255));
-        if infinite && screen {
+        if pattern != Paper::Plain {
             let mut gap = 24. * self.scale;
             while gap < 15. * ratio {
                 gap *= 2.
@@ -290,22 +315,43 @@ impl Raster {
                 gap *= 0.5
             }
             let o = self.xy(Pt::default());
-            let mut dots = PathBuilder::new();
+            let mut paths = PathBuilder::new();
+            let Pt(w, h) = Pt(bg.width() as f32, bg.height() as f32);
             let mut x = o.0.rem_euclid(gap);
-            while x < bg.width() as f32 {
-                let mut y = o.1.rem_euclid(gap);
-                while y < bg.height() as f32 {
-                    dots.push_circle(x, y, 0.86 * ratio);
-                    y += gap
+            let mut y = o.1.rem_euclid(gap);
+            let color = ink(if self.dark { 0x3a3f4c } else { 0xdce0ea });
+            match pattern {
+                Paper::Dots => {
+                    while x < w {
+                        let mut j = y;
+                        while j < h {
+                            paths.push_circle(x, j, 0.86 * ratio);
+                            j += gap
+                        }
+                        x += gap;
+                    }
+                    if let Some(path) = paths.finish() {
+                        fill(&mut bg, &path, &color)
+                    }
                 }
-                x += gap;
-            }
-            if let Some(path) = dots.finish() {
-                fill(
-                    &mut bg,
-                    &path,
-                    &ink(if self.dark { 0x3a3f4c } else { 0xdce0ea }),
-                )
+                Paper::Grid | Paper::Ruled => {
+                    if pattern == Paper::Grid {
+                        while x < w {
+                            paths.move_to(x.floor() + 0.5, 0.);
+                            paths.line_to(x.floor() + 0.5, h);
+                            x += gap
+                        }
+                    }
+                    while y < h {
+                        paths.move_to(0., y.floor() + 0.5);
+                        paths.line_to(w, y.floor() + 0.5);
+                        y += gap
+                    }
+                    if let Some(path) = paths.finish() {
+                        line(&mut bg, &path, &color, ratio * 0.8, LineCap::Butt)
+                    }
+                }
+                Paper::Plain => {}
             }
         }
         bg.draw_pixmap(
@@ -347,7 +393,16 @@ pub fn export(doc: &Doc, path: &FilePath, jpeg: bool) -> Result<(u32, u32)> {
     for it in &doc.items {
         raster.draw(it)
     }
-    let pix = raster.finish(doc.infinite, false, 1.);
+    let pix = raster.finish(
+        doc.infinite,
+        false,
+        1.,
+        if doc.print_paper {
+            doc.paper
+        } else {
+            Paper::Plain
+        },
+    );
     let (w, h) = (pix.width(), pix.height());
     let mut data = Vec::new();
     if jpeg {
@@ -359,4 +414,29 @@ pub fn export(doc: &Doc, path: &FilePath, jpeg: bool) -> Result<(u32, u32)> {
     }
     std::fs::write(path, data)?;
     Ok((w, h))
+}
+
+// The clipboard uses transparent PNG. Keep editable objects in memory for an internal paste.
+pub fn clipboard_png(items: &Scene) -> Result<Vec<u8>> {
+    let bounds = items
+        .iter()
+        .map(|i| i.bounds())
+        .reduce(Area::union)
+        .ok_or_else(|| anyhow::anyhow!("Önce bir nesne seç"))?
+        .pad(2.);
+    let Pt(w, h) = bounds.size();
+    let mut r = Raster::new(bounds, (4096. / w.max(h)).min(1.), false);
+    for item in items {
+        r.draw(item)
+    }
+    Ok(r.pm.encode_png()?)
+}
+pub fn sample(doc: &Doc, p: Pt) -> u32 {
+    let d = Pt(2.5, 2.5).mul(1. / doc.zoom);
+    let mut r = Raster::new(Area(p.sub(d), p.add(d)), doc.zoom, false);
+    for it in &doc.items {
+        r.draw(it)
+    }
+    let color = r.finish(true, false, 1., Paper::Plain).pixel(2, 2).unwrap();
+    ((color.red() as u32) << 16) | ((color.green() as u32) << 8) | color.blue() as u32
 }
