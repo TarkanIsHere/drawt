@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "https://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>app.drawt.macos</string>
+<key>CFBundleExecutable</key><string>drawt</string>
+<key>CFBundleName</key><string>Drawt</string>
+<key>CFBundleDisplayName</key><string>Drawt</string>
+<key>CFBundleShortVersionString</key><string>0.1.0</string>
+<key>CFBundleVersion</key><string>1</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleIconFile</key><string>Drawt</string>
+<key>CFBundleDevelopmentRegion</key><string>tr</string>
+<key>NSHighResolutionCapable</key><true/>
+<key>NSPrincipalClass</key><string>NSApplication</string>
+<key>NSPasteboardUsageDescription</key><string>Tuvale kopyaladığın görseli veya metni yapıştırmak için.</string>
+</dict></plist>

@@ -1,0 +1,31 @@
+[package]
+name = "drawt"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit"] }
+tiny-skia = "0.12"
+ttf-parser = "0.25"
+image = { version = "0.25", default-features = false, features = ["png","jpeg","tiff","gif","webp","bmp"] }
+serde = { version = "1", features = ["derive","rc"] }
+serde_json = "1"
+base64 = "0.22"
+anyhow = "1"
+unicode-segmentation = "1"
+
+[profile.dev]
+debug = 0
+
+[profile.dev.package.tiny-skia]
+opt-level = 3
+
+[profile.dev.package.tiny-skia-path]
+opt-level = 3
+
+[profile.release]
+strip = true
+
+[features]
+visual-test = ["gpui/test-support", "gpui_platform/test-support"]
