@@ -1,6 +1,18 @@
 # Drawt 0.2.0
 
-Mac için Rust ve GPUI ile geliştirilmiş çizim ve not uygulaması. Finder’da **Drawt.app** dosyasına çift tıkla. İlk kullanımda boş bir sonsuz tuval açılır. Mevcut bir oturum varsa sekmelerin geri gelir.
+Drawt, Mac’te hızlı çizim ve not almak için Rust ve GPUI ile geliştirilmiş bir uygulamadır.
+
+**[Drawt’ı indir · macOS · Apple Silicon (M serisi)](https://github.com/TarkanIsHere/drawt/raw/refs/heads/main/Drawt-macOS-arm64.zip)**
+
+## Kurulum
+
+1. Yukarıdaki ZIP’i indir ve Finder’da çift tıkla. Tüm projeyi indirdiysen ana klasördeki `Drawt-macOS-arm64.zip` dosyasını aç.
+2. `Drawt.app` dosyasını **Uygulamalar** klasörüne sürükle.
+3. Drawt’ı aç. Rust veya Xcode kurman gerekmez.
+
+Bu paket Apple Silicon işlemcili Mac’ler içindir. Intel Mac ve Windows için hazır paket bulunmuyor. Çizimler kendi Mac’inde saklanır.
+
+Paket yerel olarak imzalanmıştır. Apple Developer ID imzası ve Apple noter onayı yoktur. macOS geliştiriciyi doğrulayamadığını bildirirse yalnızca kaynağa güveniyorsan [Apple’ın açılış yönergelerini](https://support.apple.com/tr-tr/102445) izle.
 
 ## Kullanım
 
@@ -57,7 +69,7 @@ cargo test --release --locked
 open Drawt.app
 ```
 
-Paketleme öncesi açık uygulamayı kapat. Yerel paket bu Mac için geçici imzayla oluşturulur. Başka bir Mac’e dağıtım için Developer ID imzası ve Apple onayı ayrıca hazırlanmalıdır.
+Yerel uygulamayı yeniden paketlemeden önce açık Drawt penceresini kapat. Paylaşım ZIP’ini güncellemek için Apple Silicon bir Mac’te `./package.sh --dist` çalıştır. Komut yalnızca uygulamayı arşivler, ZIP’i açıp imzayı doğrular ve proje kökündeki `Drawt-macOS-arm64.zip` dosyasını yeniler. ZIP’i kaynak kodla birlikte commit’e ekle.
 
 İzole görsel test için boş bir klasörde açık ve koyu görünümü üret.
 
