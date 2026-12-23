@@ -454,6 +454,8 @@ impl Drawt {
         bar
     }
     fn rail(&self, t: ThemeColors, cx: &Context<Self>) -> Div {
+        // 12 buttons, 3 dividers, 14 gaps and top padding need 553 px.
+        let roomy = self.size.1 >= 556.;
         let mut rail = div()
             .absolute()
             .left_0()
@@ -464,7 +466,7 @@ impl Drawt {
             .flex_col()
             .items_center()
             .pt(px(8.))
-            .gap(px(if self.size.1 > 535. { 4. } else { 1. }))
+            .gap(px(if roomy { 4. } else { 1. }))
             .border_r_1()
             .border_color(rgb(t.line));
         for tool in TOOLS {
@@ -472,7 +474,7 @@ impl Drawt {
                 rail = rail.child(
                     div()
                         .h(px(1.))
-                        .my(px(if self.size.1 > 535. { 5. } else { 2. }))
+                        .my(px(if roomy { 5. } else { 2. }))
                         .w(px(26.))
                         .bg(rgb(t.line)),
                 )
@@ -592,7 +594,7 @@ impl Drawt {
             let pix = raster.finish(self.book.doc.infinite, true, ratio, self.book.doc.paper);
             let (w, h) = (pix.width(), pix.height());
             let mut bytes = pix.take();
-            for p in bytes.chunks_exact_mut(4) {
+            for p in bytes.as_chunks_mut::<4>().0 {
                 p.swap(0, 2)
             }
             let frame = image::Frame::new(image::RgbaImage::from_raw(w, h, bytes).unwrap());
