@@ -1,3 +1,8 @@
+#![cfg_attr(
+    all(windows, not(debug_assertions), not(feature = "visual-test")),
+    windows_subsystem = "windows"
+)]
+
 mod book;
 mod commands;
 mod picker;
@@ -483,7 +488,10 @@ impl Drawt {
         }
     }
     fn save_as(&mut self, jpeg: bool, cx: &mut Context<Self>) {
-        let desktop = PathBuf::from(std::env::var_os("HOME").unwrap()).join("Desktop");
+        let desktop = dirs::desktop_dir()
+            .filter(|dir| dir.is_dir())
+            .or_else(dirs::home_dir)
+            .unwrap_or_default();
         let ext = if jpeg { "jpg" } else { "png" };
         let popup = cx.prompt_for_new_path(&desktop, Some(&format!("Drawt.{ext}")));
         let doc = self.book.doc.clone();
@@ -712,7 +720,7 @@ impl Drawt {
         }
         let key = k.key.as_str();
         let m = k.modifiers;
-        if m.platform || m.control {
+        if m.secondary(cx) || m.control {
             match key {
                 "q" => {
                     self.flush();
@@ -911,6 +919,10 @@ actions!(
         CutObjects
     ]
 );
+fn shortcut(cx: &App, keys: &str, action: impl Action) -> KeyBinding {
+    KeyBinding::load(keys, Box::new(action), None, false, None, cx).unwrap()
+}
+
 fn main() {
     gpui_platform::application().run(|cx| {
         cx.on_window_closed(|cx, _| {
@@ -921,19 +933,19 @@ fn main() {
         .detach();
         cx.on_action(|_: &Quit, cx| cx.quit());
         cx.bind_keys([
-            KeyBinding::new("cmd-t", AddTab, None),
-            KeyBinding::new("cmd-shift-t", ReopenTab, None),
-            KeyBinding::new("cmd-c", CopyObjects, None),
-            KeyBinding::new("cmd-x", CutObjects, None),
-            KeyBinding::new("cmd-d", Duplicate, None),
-            KeyBinding::new("cmd-a", SelectAll, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-z", Undo, None),
-            KeyBinding::new("cmd-shift-z", Redo, None),
-            KeyBinding::new("cmd-v", Paste, None),
-            KeyBinding::new("cmd-s", SavePng, None),
-            KeyBinding::new("cmd-shift-s", SaveJpg, None),
-            KeyBinding::new("cmd-0", Fit, None),
+            shortcut(cx, "secondary-t", AddTab),
+            shortcut(cx, "secondary-shift-t", ReopenTab),
+            shortcut(cx, "secondary-c", CopyObjects),
+            shortcut(cx, "secondary-x", CutObjects),
+            shortcut(cx, "secondary-d", Duplicate),
+            shortcut(cx, "secondary-a", SelectAll),
+            shortcut(cx, "secondary-q", Quit),
+            shortcut(cx, "secondary-z", Undo),
+            shortcut(cx, "secondary-shift-z", Redo),
+            shortcut(cx, "secondary-v", Paste),
+            shortcut(cx, "secondary-s", SavePng),
+            shortcut(cx, "secondary-shift-s", SaveJpg),
+            shortcut(cx, "secondary-0", Fit),
         ]);
         cx.set_menus([
             Menu::new("Drawt").items([MenuItem::action("Drawt’tan Çık", Quit)]),
@@ -974,8 +986,9 @@ fn main() {
                 window_min_size: Some(size(px(815.), px(618.))),
                 titlebar: Some(TitlebarOptions {
                     title: Some("Drawt".into()),
-                    appears_transparent: true,
-                    traffic_light_position: Some(point(px(18.), px(22.))),
+                    appears_transparent: cfg!(target_os = "macos"),
+                    traffic_light_position: cfg!(target_os = "macos")
+                        .then_some(point(px(18.), px(22.))),
                 }),
                 ..Default::default()
             },

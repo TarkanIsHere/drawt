@@ -115,8 +115,16 @@ fn spacer() -> Div {
 fn divider(t: ThemeColors) -> Div {
     div().mx(px(8.)).w(px(1.)).h(px(20.)).bg(rgb(t.line))
 }
+fn shortcut_label(label: &str) -> String {
+    if cfg!(windows) {
+        label.replace("⇧⌘", "Ctrl+Shift+").replace('⌘', "Ctrl+")
+    } else {
+        label.to_owned()
+    }
+}
+
 fn button(cmd: Cmd, label: &str, cx: &Context<Drawt>) -> Stateful<Div> {
-    let tip = label.to_owned();
+    let tip = shortcut_label(label);
     row()
         .id(SharedString::from(format!("{cmd:?}-{label}")))
         .justify_center()
@@ -129,7 +137,7 @@ fn button(cmd: Cmd, label: &str, cx: &Context<Drawt>) -> Stateful<Div> {
                 let response = window.prompt(
                     PromptLevel::Warning,
                     "Tüm tuval temizlensin mi?",
-                    Some("Sayfa dışındaki çizimler de temizlenecek. Uygulamayı kapatmadan önce ⌘Z ile geri alabilirsin."),
+                    Some(&shortcut_label("Sayfa dışındaki çizimler de temizlenecek. Uygulamayı kapatmadan önce ⌘Z ile geri alabilirsin.")),
                     &[PromptButton::cancel("Vazgeç"), PromptButton::ok("Temizle")],
                     cx,
                 );
@@ -181,7 +189,7 @@ impl Drawt {
             .left_0()
             .w_full()
             .h(px(56.))
-            .pl(px(88.))
+            .pl(px(if cfg!(target_os = "macos") { 88. } else { 16. }))
             .pr(px(16.))
             .gap(px(3.))
             .border_b_1()
@@ -483,7 +491,7 @@ impl Drawt {
         let hint = if !self.notice.is_empty() {
             self.notice.clone()
         } else if self.edit.is_some() {
-            "⌘Enter ile bitir   ·   Esc ile vazgeç".into()
+            shortcut_label("⌘Enter ile bitir   ·   Esc ile vazgeç")
         } else if !self.selected.is_empty() {
             "Silmek için Delete tuşuna bas".into()
         } else if self.tool == Text {
@@ -779,7 +787,9 @@ impl Render for Drawt {
                                         .child(icon("page", t.dim, 16.))
                                         .child(label)
                                         .child(spacer())
-                                        .child(div().text_color(rgb(t.dim)).child(key))
+                                        .child(
+                                            div().text_color(rgb(t.dim)).child(shortcut_label(key)),
+                                        )
                                 }),
                         ),
                 )

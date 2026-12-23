@@ -9,7 +9,10 @@ pub fn schedule(win: &mut Window, view: Entity<Drawt>, dir: PathBuf, step: usize
             0 => {}
             1 => {
                 capture(win, "light.png");
-                win.dispatch_keystroke(Keystroke::parse("cmd-t").unwrap(), cx);
+                win.dispatch_keystroke(
+                    Keystroke::parse_with_os("secondary-t", cx.platform_info().os).unwrap(),
+                    cx,
+                );
                 view.update(cx, |s, cx| {
                     assert_eq!(s.book.tabs.len(), 2);
                     s.book.name = "Notlar".into();
@@ -102,7 +105,10 @@ pub fn schedule(win: &mut Window, view: Entity<Drawt>, dir: PathBuf, step: usize
                     cx,
                 );
                 view.update(cx, |s, _| assert_eq!(s.selected.len(), 2, "lasso"));
-                win.dispatch_keystroke(Keystroke::parse("cmd-d").unwrap(), cx);
+                win.dispatch_keystroke(
+                    Keystroke::parse_with_os("secondary-d", cx.platform_info().os).unwrap(),
+                    cx,
+                );
                 view.update(cx, |s, _| {
                     assert_eq!(s.book.doc.items.len(), 4, "duplicate")
                 });

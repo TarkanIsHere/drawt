@@ -145,14 +145,22 @@ impl Picture {
 pub fn font() -> Face<'static> {
     static FONT: OnceLock<Vec<u8>> = OnceLock::new();
     let data = FONT.get_or_init(|| {
-        [
+        #[cfg(windows)]
+        let paths = {
+            let root = std::env::var_os("SystemRoot").expect("SystemRoot");
+            let fonts = PathBuf::from(root).join("Fonts");
+            ["arial.ttf", "segoeui.ttf", "tahoma.ttf"].map(|name| fonts.join(name))
+        };
+        #[cfg(not(windows))]
+        let paths = [
             "/System/Library/Fonts/Supplemental/Arial.ttf",
             "/System/Library/Fonts/Helvetica.ttc",
             "/System/Library/Fonts/SFNS.ttf",
-        ]
-        .iter()
-        .find_map(|f| fs::read(f).ok())
-        .expect("macOS sistem yazı tipi bulunamadı")
+        ];
+        paths
+            .iter()
+            .find_map(|f| fs::read(f).ok())
+            .expect("Sistem yazı tipi bulunamadı")
     });
     Face::parse(data, 0).expect("Yazı tipi okunamadı")
 }
@@ -337,9 +345,10 @@ impl Doc {
         if let Some(dir) = std::env::var_os("DRAWT_DATA_DIR") {
             return PathBuf::from(dir).join("tuval.json");
         }
-        let mut path = PathBuf::from(std::env::var_os("HOME").expect("HOME"));
-        path.push("Library/Application Support/Drawt/tuval.json");
-        path
+        dirs::data_local_dir()
+            .expect("Kullanıcı veri klasörü bulunamadı")
+            .join("Drawt")
+            .join("tuval.json")
     }
     pub fn load(path: &Path) -> Result<Self> {
         if !path.try_exists()? {

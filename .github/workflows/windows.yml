@@ -1,0 +1,93 @@
+name: Windows x64
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main, feature/windows-x64]
+    paths:
+      - '.github/workflows/windows.yml'
+      - 'Cargo.*'
+      - 'build.rs'
+      - 'src/**'
+      - 'windows/**'
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 40
+    env:
+      CARGO_TERM_COLOR: never
+      RUST_BACKTRACE: 1
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Select stable Rust for x64
+        run: |
+          rustup toolchain install stable-x86_64-pc-windows-msvc --profile minimal --no-self-update
+          rustup override set stable-x86_64-pc-windows-msvc
+          rustc -vV
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            target/release
+          key: windows-x64-${{ hashFiles('Cargo.lock') }}-${{ hashFiles('src/**', 'build.rs', 'windows/**') }}
+          restore-keys: windows-x64-${{ hashFiles('Cargo.lock') }}-
+
+      - name: Run unit tests
+        run: cargo test --release --locked
+
+      - name: Build Drawt
+        run: cargo build --release --locked
+
+      - name: Package and launch the extracted application
+        run: |
+          Copy-Item target/release/drawt.exe Drawt.exe
+          Compress-Archive -Path Drawt.exe -DestinationPath Drawt-Windows-x64.zip
+          Expand-Archive Drawt-Windows-x64.zip -DestinationPath "$env:RUNNER_TEMP/Drawt"
+          $env:DRAWT_DATA_DIR = "$env:RUNNER_TEMP/launch"
+          $app = Start-Process "$env:RUNNER_TEMP/Drawt/Drawt.exe" -PassThru
+          try {
+            for ($i = 0; $i -lt 60; $i++) {
+              Start-Sleep -Milliseconds 500
+              $app.Refresh()
+              if ($app.HasExited) { throw "Drawt exited early ($($app.ExitCode))" }
+              if ($app.MainWindowTitle -eq 'Drawt' -and $app.Responding) { break }
+            }
+            if ($app.MainWindowTitle -ne 'Drawt' -or !$app.Responding) { throw 'No responsive Drawt window' }
+            if (!$app.CloseMainWindow() -or !$app.WaitForExit(10000) -or $app.ExitCode -ne 0) {
+              throw 'Drawt did not close normally'
+            }
+          } finally {
+            if (!$app.HasExited) { $app.Kill() }
+          }
+          Get-FileHash Drawt-Windows-x64.zip | Format-List
+
+      - name: Test keyboard shortcuts, file drop, selection and rendering
+        timeout-minutes: 15
+        run: |
+          $env:DRAWT_DATA_DIR = New-Item -ItemType Directory "$env:RUNNER_TEMP/visual"
+          $env:DRAWT_VISUAL_TEST = $env:DRAWT_DATA_DIR
+          cargo run --release --locked --features visual-test
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($file in 'light.png','dark.png','selection.png','oturum.json') {
+            if (!(Test-Path "$env:DRAWT_DATA_DIR/$file")) { throw "Missing $file" }
+          }
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Drawt-Windows-x64
+          path: Drawt-Windows-x64.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: Windows-screenshots
+          path: ${{ runner.temp }}/visual/*.png
+          if-no-files-found: ignore

@@ -13,7 +13,7 @@ impl Drawt {
     }
     pub fn input_key(&mut self, k: &Keystroke, cx: &mut Context<Self>) -> bool {
         let key = k.key.as_str();
-        let meta = k.modifiers.platform || k.modifiers.control;
+        let meta = k.modifiers.secondary(cx) || k.modifiers.control;
         let text = if key == "space" {
             " "
         } else {
